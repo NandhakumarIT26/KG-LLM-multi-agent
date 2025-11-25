@@ -1,9 +1,19 @@
-import requests
+import csv
 import json
+import os
 import time
-from flask import Flask, render_template, request
+from functools import lru_cache
+
+import requests
+from flask import Flask, jsonify, render_template, request
 
 app = Flask(__name__)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GRAPH_DIR = os.path.join(BASE_DIR, "graph")
+CROP_DATA_FILE = os.path.join(GRAPH_DIR, "crop_data.csv")
+SOIL_DATA_FILE = os.path.join(GRAPH_DIR, "Soil_Type.csv")
+REGION_DATA_FILE = os.path.join(GRAPH_DIR, "tn_bio_gas_production.csv")
 
 # --- CONFIGURATION ---
 # !!! IMPORTANT: Replace this with your actual OpenRouter API Key !!!
@@ -84,6 +94,95 @@ def fetch_openrouter_plan(user_query):
                 return None, f"Network failed permanently: {e}"
         except Exception as e:
             return None, f"An unexpected error occurred: {e}"
+
+
+def _load_unique_values(file_path, column_name):
+    """
+    Load unique, sorted values from a CSV column.
+    Tries multiple encodings to tolerate varied dataset sources.
+    """
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"Data file not found: {file_path}")
+
+    encodings = ['utf-8', 'utf-8-sig', 'cp1252', 'latin-1']
+    last_error = None
+
+    for encoding in encodings:
+        values = set()
+        try:
+            with open(file_path, newline='', encoding=encoding) as csvfile:
+                reader = csv.DictReader(csvfile)
+                if not reader.fieldnames:
+                    raise ValueError(f"No headers found in {file_path}")
+
+                target_column = None
+                for field in reader.fieldnames:
+                    if not field:
+                        continue
+                    cleaned = field.lstrip('\ufeff').strip()
+                    if cleaned.lower() == column_name.lower():
+                        target_column = field
+                        break
+
+                if not target_column:
+                    raise ValueError(f"Column '{column_name}' missing in {file_path}")
+
+                for row in reader:
+                    value = row.get(target_column, "")
+                    if value is None:
+                        continue
+                    value = value.strip()
+                    if value:
+                        values.add(value)
+        except UnicodeDecodeError as exc:
+            last_error = exc
+            continue
+
+        if values:
+            return sorted(values)
+
+    if last_error:
+        raise ValueError(f"Failed to decode {file_path}: {last_error}")
+    raise ValueError(f"No data found in column '{column_name}' for {file_path}")
+
+
+@lru_cache(maxsize=1)
+def get_crop_options():
+    return _load_unique_values(CROP_DATA_FILE, "Crop")
+
+
+@lru_cache(maxsize=1)
+def get_soil_options():
+    return _load_unique_values(SOIL_DATA_FILE, "Soil_Type")
+
+
+@lru_cache(maxsize=1)
+def get_district_options():
+    return _load_unique_values(REGION_DATA_FILE, "District")
+
+
+@app.route('/api/crops', methods=['GET'])
+def api_crops():
+    try:
+        return jsonify({'crops': get_crop_options()})
+    except Exception as exc:
+        return jsonify({'error': str(exc)}), 500
+
+
+@app.route('/api/soils', methods=['GET'])
+def api_soils():
+    try:
+        return jsonify({'soils': get_soil_options()})
+    except Exception as exc:
+        return jsonify({'error': str(exc)}), 500
+
+
+@app.route('/api/districts', methods=['GET'])
+def api_districts():
+    try:
+        return jsonify({'districts': get_district_options()})
+    except Exception as exc:
+        return jsonify({'error': str(exc)}), 500
 
 
 @app.route('/', methods=['GET', 'POST'])
